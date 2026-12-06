@@ -96,14 +96,16 @@ def load_gaf(gaf_path):
 
     Returns:
         annotations [pd.DataFrame] - columns symbol, qualifier, go_id, evidence, gene_type
-        date [str or None] - the file's date-generated header
+        date [str or None] - the file's date-generated header (the first one: GO's merged
+                             mgi.gaf concatenates several files, e.g. GOC, UniProt and PANTHER,
+                             each with its own older header)
     """
     opener = gzip.open if str(gaf_path).endswith(".gz") else open
     rows, date = [], None
     with opener(gaf_path, "rt") as f:
         for line in f:
             if line.startswith("!"):
-                if line.startswith("!date-generated:"):
+                if date is None and line.startswith("!date-generated:"):
                     date = line.split(":", 1)[1].strip()
                 continue
             c = line.rstrip("\n").split("\t")

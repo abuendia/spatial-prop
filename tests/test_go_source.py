@@ -95,7 +95,7 @@ def _write_inputs(d):
         f.write(OBO)
     gaf = os.path.join(d, "mgi.gaf.gz")
     with gzip.open(gaf, "wt") as f:
-        f.write("!gaf-version: 2.2\n!date-generated: 2026-01-01\n")
+        f.write("!gaf-version: 2.2\n!date-generated: 2026-01-01\n!generated-by: PANTHER\n!date-generated: 2025-06-30\n")
         for sym, qual, go, ev in GAF_ROWS:
             f.write("\t".join(["MGI", "MGI:1", sym, qual, go, "PMID:1", ev, "", "P", sym, "", "protein",
                                "taxon:10090", "20260101", "MGI"]) + "\n")
