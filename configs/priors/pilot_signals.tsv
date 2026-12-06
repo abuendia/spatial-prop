@@ -1,0 +1,11 @@
+signal_name	signal_family	context
+interferon-gamma	type_ii_interferon	brain
+tumor necrosis factor	tumor_necrosis_factor	brain
+interleukin-1 beta	interleukin_1	brain
+interleukin-6	interleukin_6	brain
+transforming growth factor beta 1	transforming_growth_factor_beta	brain
+colony stimulating factor 1	macrophage_colony_stimulating_factor	brain
+brain-derived neurotrophic factor	nerve_growth_factor	brain
+vascular endothelial growth factor A	vascular_endothelial_growth_factor	brain
+fractalkine (CX3CL1)	chemokine	brain
+complement component 3	complement	brain

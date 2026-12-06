@@ -20,11 +20,15 @@ dependencies = [
     "torch-geometric==2.6.1",
 ]
 
+[project.optional-dependencies]
+priors = ["openai>=3.65", "requests", "pytest"]
+
 [tool.setuptools]
 include-package-data = true
 
 [tool.setuptools.package-data]
 "spatial_gnn.priors" = ["resources/*.tsv"]
+"spatial_gnn.priors.agents" = ["prompts/*.md"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

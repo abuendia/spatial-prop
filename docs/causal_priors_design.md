@@ -95,6 +95,29 @@ we ship build scripts instead of the tables themselves.
 - Caveat: GO production sets are mostly regulators and often lack the ligand itself (Ifng is not
   in "type II interferon production"), so ligand–receptor DB sources are needed for sender ligands.
 
+## Agentic literature curation (implemented: `priors/agents/`, `scripts/curate_priors.py`)
+
+Fills what databases lack (sender/receiver cell types, tissue context, literature evidence).
+Fully automatic after a one-time pilot; no human accepts or rejects rows.
+
+1. **Curator agent** (per signal; OpenAI Chat Completions with tools): searches PubMed, reads
+   abstracts, maps cell types to Cell Ontology, resolves MGI symbols, submits entries with
+   verbatim evidence quotes.
+2. **Deterministic checks**: PMIDs exist, quotes occur verbatim in the abstract, valid
+   non-obsolete CL IDs (no wildcard), valid UBERON pattern, genes resolved via MGI
+   (unknown genes dropped), no sender/receiver gene overlap. Any hard failure rejects.
+3. **Two independent verifiers** (`verifier_strict`, `verifier_skeptic`) judge the claim from the
+   cited abstracts only; both must return "supported".
+4. **Fixed rules**: database rows win conflicts; confidence = 0.4 / 0.6 / 0.7 for 1 / 2 / 3+
+   verified PMIDs, +0.2 with database support, capped at 0.9 (`configs/priors/agent_config.json`).
+5. **Reproducibility**: every LLM and PubMed call is stored in a content-addressed ledger;
+   `--replay` rebuilds a run offline, byte for byte, without an API key. Prompts are versioned
+   files; the prompt hash is recorded in each row's `sources`.
+6. **Budget**: hard USD cap per run (default $100), enforced from token usage and configured prices.
+7. **Quality gate**: the pilot (`--mode pilot`) writes `review_sheet.tsv`; its human labels are
+   the gold set. Later runs with `--gold` report precision/recall and fail below
+   `gold_min_precision`.
+
 ## Leakage control
 
 - **Umbrella signals.** A signal whose GO terms are `is_a` ancestors of at least 2 other signals'
