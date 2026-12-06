@@ -100,15 +100,17 @@ we ship build scripts instead of the tables themselves.
 Fills what databases lack (sender/receiver cell types, tissue context, literature evidence).
 Fully automatic after a one-time pilot; no human accepts or rejects rows.
 
-1. **Curator agent** (per signal; OpenAI Chat Completions with tools): searches PubMed, reads
-   abstracts, maps cell types to Cell Ontology, resolves MGI symbols, submits entries with
+1. **Curator agent** (per signal; OpenAI Responses API with tools, up to 25 turns, the last one
+   forced to submit): searches PubMed, reads abstracts and open-access full text (PMC BioC), maps cell types to Cell Ontology, resolves MGI symbols, submits entries with
    verbatim evidence quotes.
-2. **Deterministic checks**: PMIDs exist, quotes occur verbatim in the abstract, valid
+2. **Deterministic checks**: PMIDs exist, quotes occur verbatim in the abstract or open-access full text, valid
    non-obsolete CL IDs (no wildcard), valid UBERON pattern, genes resolved via MGI
    (unknown genes dropped), no sender/receiver gene overlap. Any hard failure rejects.
 3. **Two independent verifiers** (`verifier_strict`, `verifier_skeptic`) judge the claim from the
    cited abstracts only; both must return "supported".
-4. **Fixed rules**: database rows win conflicts; confidence = 0.4 / 0.6 / 0.7 for 1 / 2 / 3+
+4. **Fixed rules**: database rows win conflicts; entries for the same claim are merged by an
+   evidence-weighted vote on effect sign (losing side dropped, tie -> unknown sign at minimum
+   confidence; genes with contradictory directions dropped); confidence = 0.4 / 0.6 / 0.7 for 1 / 2 / 3+
    verified PMIDs, +0.2 with database support, capped at 0.9 (`configs/priors/agent_config.json`).
 5. **Reproducibility**: every LLM and PubMed call is stored in a content-addressed ledger;
    `--replay` rebuilds a run offline, byte for byte, without an API key. Prompts are versioned

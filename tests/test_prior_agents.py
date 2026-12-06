@@ -62,9 +62,17 @@ EFETCH = f"""<?xml version="1.0"?><PubmedArticleSet>
 </PubmedArticleSet>"""
 
 
+FULLTEXT_222 = "Single-cell RNA-seq showed that IFN-gamma neutralization reduced Cxcl10 transcripts in microglia but not in astrocytes."
+BIOC_222 = json.dumps([{"source": "PMC", "documents": [{"id": "9222", "passages": [
+    {"infons": {"section_type": "TITLE", "license": "This file is available for text mining."}, "text": "IFNG blockade"},
+    {"infons": {"section_type": "RESULTS"}, "text": FULLTEXT_222},
+    {"infons": {"section_type": "REF"}, "text": "Some reference."}]}]}])
+
+
 class FakeResponse:
-    def __init__(self, text):
+    def __init__(self, text, status_code=200):
         self.text = text
+        self.status_code = status_code
 
     def raise_for_status(self):
         pass
@@ -76,6 +84,10 @@ class FakeSession:
 
     def get(self, url, params, timeout):
         self.calls += 1
+        if "BioC_json" in url:
+            if "/222/" in url:
+                return FakeResponse(BIOC_222)
+            return FakeResponse("[Error] : No result can be found.")
         if "esearch" in url:
             return FakeResponse(json.dumps({"esearchresult": {"idlist": ["111", "222"]}}))
         ids = set(params["id"].split(","))
@@ -174,6 +186,13 @@ def test_deterministic_checks():
         assert any("verbatim" in f for f in failures)
         _, failures, _ = deterministic_checks(BAD_CL, pubmed, cl, genes)
         assert any("Cell Ontology" in f for f in failures)
+        ft_entry = dict(GOOD, evidence=[{"pmid": "222", "quote": FULLTEXT_222}])
+        clean, failures, _ = deterministic_checks(ft_entry, pubmed, cl, genes)
+        assert failures == [] and clean["evidence"][0]["source"] == "fulltext:RESULTS"
+        assert clean["evidence_text"]["222"]["excerpts"] == [FULLTEXT_222]
+        paywalled = dict(GOOD, evidence=[{"pmid": "111", "quote": FULLTEXT_222}])  # 111 is not open access
+        _, failures, _ = deterministic_checks(paywalled, pubmed, cl, genes)
+        assert any("verbatim" in f for f in failures)
 
 
 def test_decision_rules():
@@ -266,6 +285,53 @@ def test_responses_request_translation():
     assert out["max_output_tokens"] == 100 and "seed" not in out
     fmt = OpenAIBackend.to_responses_request(dict(req, tools=None, response_format=VERDICT_FORMAT))["text"]["format"]
     assert fmt["type"] == "json_schema" and fmt["name"] == "verdict" and fmt["strict"] is True
+
+
+def test_fulltext_tool():
+    from spatial_gnn.priors.agents.curator import CuratorTools
+    with tempfile.TemporaryDirectory() as d:
+        _, _, _, pubmed, cl, genes = _env(d)
+        tools = CuratorTools(pubmed, cl, genes)
+        out = tools.run("read_fulltext", {"pmid": "222", "focus_terms": ["microglia"]})
+        assert out["available"] and out["passages"] == [{"section": "RESULTS", "text": FULLTEXT_222}]
+        assert tools.run("read_fulltext", {"pmid": "111", "focus_terms": []})["available"] is False
+
+
+def test_merge_conflicts():
+    from spatial_gnn.priors.agents.pipeline import merge_entries
+    cfg = AgentConfig(model="m")
+    def e(sign, pmids, recv):
+        return {"sender_celltype": {"id": "CL:1", "name": "a"}, "receiver_celltype": {"id": "CL:2", "name": "b"},
+                "mode": "secreted", "effect_sign": sign, "verified_pmids": pmids, "rationale": "",
+                "sender_genes": [{"gene": "L", "role": "ligand"}], "receiver_genes": recv}
+    up = e("+", ["1"], [{"gene": "R", "role": "receptor", "direction": ""}, {"gene": "G", "role": "response", "direction": "+"}])
+    down = e("-", ["2", "3"], [{"gene": "R", "role": "receptor", "direction": ""}, {"gene": "G", "role": "response", "direction": "-"}])
+    merged, pmids, _, conf, notes = merge_entries([("s", up, None), ("s", down, None)], cfg)
+    assert merged["effect_sign"] == "-" and pmids == {"2", "3"} and conf == 0.6    # minority dropped, not counted
+    assert [g["direction"] for g in merged["receiver_genes"] if g["gene"] == "G"] == ["-"]
+    tie = e("-", ["4"], [{"gene": "G", "role": "response", "direction": "-"}])
+    merged, pmids, _, conf, notes = merge_entries([("s", up, None), ("s", tie, None)], cfg)
+    assert merged["effect_sign"] == "unknown" and conf == 0.4
+    assert "G" not in {g["gene"] for g in merged["receiver_genes"]}                  # contradictory directions dropped
+    assert any("contradictory" in n for n in notes)
+
+
+def test_final_turn_forces_submit():
+    from spatial_gnn.priors.agents.curator import CuratorTools, run_curator
+    seen = []
+    def backend(request):
+        seen.append((len(request["tools"]), request.get("tool_choice")))
+        usage = {"prompt_tokens": 10, "completion_tokens": 10, "cached_tokens": 0}
+        name = request["tools"][0]["function"]["name"] if len(request["tools"]) == 1 else "check_genes"
+        args = {"entries": []} if name == "submit_interactions" else {"symbols": ["Ifng"]}
+        msg = {"role": "assistant", "content": None, "tool_calls": [{"id": f"c{len(seen)}", "type": "function",
+               "function": {"name": name, "arguments": json.dumps(args)}}]}
+        return {"message": msg, "usage": usage, "finish_reason": "tool_calls"}
+    with tempfile.TemporaryDirectory() as d:
+        _, _, llm, pubmed, cl, genes = _env(d, backend=backend)
+        out = run_curator(llm, CuratorTools(pubmed, cl, genes), "x", max_rounds=4)
+    assert out["status"] == "submitted" and out["rounds"] == 4
+    assert seen[-1] == (1, "required") and all(c is None for _, c in seen[:-1])
 
 
 if __name__ == "__main__":

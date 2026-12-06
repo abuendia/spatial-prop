@@ -35,7 +35,8 @@ def deterministic_checks(entry, pubmed, ontology, genes, min_quote_chars=20):
 
     Returns:
         clean [dict] - entry with resolved gene symbols, dropped bad genes/evidence,
-                       "verified_pmids" and "abstracts" (of verified PMIDs)
+                       "verified_pmids" and "evidence_text" (abstract + quoted full-text
+                       passages for each verified PMID); each evidence item gets a "source"
         failures [list of str] - hard failures; any failure rejects the entry
         notes [list of str] - soft fixes that were applied
     """
@@ -80,7 +81,7 @@ def deterministic_checks(entry, pubmed, ontology, genes, min_quote_chars=20):
 
     pmids = sorted({str(e["pmid"]).strip() for e in clean["evidence"]})
     records = pubmed.fetch(pmids) if pmids else {}
-    verified, kept_ev = set(), []
+    verified, kept_ev, evidence_text = set(), [], {}
     for e in clean["evidence"]:
         pmid = str(e["pmid"]).strip()
         rec = records.get(pmid)
@@ -91,14 +92,26 @@ def deterministic_checks(entry, pubmed, ontology, genes, min_quote_chars=20):
         if len(quote) < min_quote_chars:
             notes.append(f"evidence: quote for PMID {pmid} too short")
             continue
-        if quote not in normalize_text(rec["title"] + " " + rec["abstract"]):
-            notes.append(f"evidence: quote for PMID {pmid} not found verbatim")
+        source, excerpt = None, None
+        if quote in normalize_text(rec["title"] + " " + rec["abstract"]):
+            source = "abstract"
+        else:
+            ft = pubmed.fulltext(pmid)
+            for psg in ft.get("passages", []) if ft.get("available") else []:
+                if quote in normalize_text(psg["text"]):
+                    source, excerpt = f"fulltext:{psg['section']}", psg["text"]
+                    break
+        if source is None:
+            notes.append(f"evidence: quote for PMID {pmid} not found verbatim in abstract or open-access full text")
             continue
         verified.add(pmid)
-        kept_ev.append(dict(e, pmid=pmid))
+        kept_ev.append(dict(e, pmid=pmid, source=source))
+        et = evidence_text.setdefault(pmid, dict(rec, excerpts=[]))
+        if excerpt and excerpt not in et["excerpts"]:
+            et["excerpts"].append(excerpt)
     clean["evidence"] = kept_ev
     clean["verified_pmids"] = sorted(verified)
-    clean["abstracts"] = {p: records[p] for p in sorted(verified)}
+    clean["evidence_text"] = {p: evidence_text[p] for p in sorted(verified)}
     if not verified:
         failures.append("no evidence with a verified PMID and verbatim quote")
     return clean, failures, notes
@@ -121,11 +134,15 @@ def claim_text(signal_name, entry):
 
 
 def verify(llm, signal_name, entry, verifier):
-    abstracts = "\n\n".join(f"PMID {p} ({r['year']}): {r['title']}\n{r['abstract']}"
-                            for p, r in entry["abstracts"].items())
+    blocks = []
+    for p, r in entry["evidence_text"].items():
+        block = f"PMID {p} ({r['year']}): {r['title']}\nAbstract: {r['abstract']}"
+        for ex in r.get("excerpts", []):
+            block += f"\nFull-text excerpt: {ex}"
+        blocks.append(block)
     messages = [
         {"role": "system", "content": load_prompt(verifier)},
-        {"role": "user", "content": f"CLAIM\n{claim_text(signal_name, entry)}\n\nABSTRACTS\n{abstracts}"},
+        {"role": "user", "content": f"CLAIM\n{claim_text(signal_name, entry)}\n\nEVIDENCE\n" + "\n\n".join(blocks)},
     ]
     resp = llm.complete(messages, model=llm.config.verifier, response_format=VERDICT_FORMAT)
     try:

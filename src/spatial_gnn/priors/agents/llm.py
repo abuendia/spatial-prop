@@ -47,6 +47,8 @@ class OpenAIBackend:
             js = request["response_format"]["json_schema"]
             out["text"] = {"format": {"type": "json_schema", "name": js["name"], "schema": js["schema"],
                                       "strict": js.get("strict", True)}}
+        if request.get("tool_choice"):
+            out["tool_choice"] = request["tool_choice"]
         if request.get("reasoning_effort"):
             out["reasoning"] = {"effort": request["reasoning_effort"]}
         return out
@@ -110,7 +112,7 @@ class LLM:
             self._backend = OpenAIBackend()
         return self._backend
 
-    def complete(self, messages, model=None, tools=None, response_format=None):
+    def complete(self, messages, model=None, tools=None, response_format=None, tool_choice=None):
         request = {
             "model": model or self.config.model,
             "messages": messages,
@@ -120,6 +122,8 @@ class LLM:
             request["tools"] = tools
         if response_format:
             request["response_format"] = response_format
+        if tool_choice:
+            request["tool_choice"] = tool_choice
         if self.config.reasoning_effort:
             request["reasoning_effort"] = self.config.reasoning_effort
 

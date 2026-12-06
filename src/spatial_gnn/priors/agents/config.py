@@ -34,7 +34,7 @@ class AgentConfig:
     price_output_per_mtok: float | None = None
     max_budget_usd: float = 100.0
     reasoning_effort: str | None = None
-    max_tool_rounds: int = 12
+    max_tool_rounds: int = 25
     max_completion_tokens: int = 16000
     max_pubmed_results: int = 20
     min_quote_chars: int = 20

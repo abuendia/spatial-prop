@@ -20,7 +20,7 @@ from spatial_gnn.priors.schema import PriorTable, make_interaction_id
 PROPOSAL_COLUMNS = [
     "signal_name", "signal_family", "sender_celltype", "sender_celltype_name", "receiver_celltype",
     "receiver_celltype_name", "context", "mode", "effect_sign", "sender_genes", "receiver_genes",
-    "verified_pmids", "quotes", "verdict_strict", "verdict_skeptic", "db_relation", "decision",
+    "verified_pmids", "quotes", "quote_sources", "verdict_strict", "verdict_skeptic", "db_relation", "decision",
     "confidence", "reason", "check_notes", "rationale",
 ]
 
@@ -82,6 +82,7 @@ def curate_signals(signals, llm, pubmed, ontology, genes, existing=None, log=pri
                                            for g in clean["receiver_genes"]),
                 "verified_pmids": ";".join(clean["verified_pmids"]),
                 "quotes": json.dumps({e["pmid"]: e["quote"] for e in clean["evidence"]}, ensure_ascii=False),
+                "quote_sources": ";".join(f"{e['pmid']}:{e['source']}" for e in clean["evidence"]),
                 "verdict_strict": verdicts.get("verifier_strict", {}).get("verdict", ""),
                 "verdict_skeptic": verdicts.get("verifier_skeptic", {}).get("verdict", ""),
                 "db_relation": f"{relation}:{rel_id}" if relation else "",
@@ -99,41 +100,89 @@ def curate_signals(signals, llm, pubmed, ontology, genes, existing=None, log=pri
     return proposals, table, runs
 
 
+def merge_entries(group, config):
+    """
+    Merge accepted entries that make the same claim (same signal, sender, receiver, context).
+
+    Rules (no human step):
+      - effect_sign: vote weighted by each entry's number of verified PMIDs ("unknown" entries
+        abstain). Entries on the losing side are dropped and do not count toward confidence.
+        A tie gives effect_sign "unknown" and the minimum (1-PMID) confidence.
+      - genes: union over kept entries; a response gene with contradictory directions is dropped.
+      - confidence: from the PMIDs of kept entries (+ database-support bonus).
+
+    Returns (entry, pmids, db_support, confidence, notes)
+    """
+    notes = []
+    votes = {"+": 0, "-": 0}
+    for _, e, _ in group:
+        if e["effect_sign"] in votes:
+            votes[e["effect_sign"]] += len(e["verified_pmids"])
+    tie = votes["+"] > 0 and votes["+"] == votes["-"]
+    if tie:
+        sign = "unknown"
+        kept = group
+        notes.append(f"conflicting effect signs with equal evidence ({votes}); sign set to unknown")
+    elif votes["+"] or votes["-"]:
+        sign = "+" if votes["+"] > votes["-"] else "-"
+        kept = [g for g in group if g[1]["effect_sign"] in (sign, "unknown")]
+        if len(kept) < len(group):
+            notes.append(f"dropped {len(group) - len(kept)} entr(y/ies) with the minority effect sign (votes {votes})")
+    else:
+        sign, kept = "unknown", group
+
+    merged = json.loads(json.dumps(kept[0][1]))
+    merged["effect_sign"] = sign
+    pmids, db_support = set(), False
+    for _, e, relation in kept:
+        pmids |= set(e["verified_pmids"])
+        db_support |= relation == "support"
+    for side in ("sender_genes", "receiver_genes"):
+        genes = OrderedDict()
+        for _, e, _ in kept:
+            for g in e[side]:
+                genes.setdefault(g["gene"], []).append(g)
+        out = []
+        for gene, gs in genes.items():
+            dirs = {g.get("direction") or "" for g in gs} - {""}
+            if len(dirs) > 1:
+                notes.append(f"dropped {gene}: contradictory directions {sorted(dirs)}")
+                continue
+            out.append(dict(gs[0], direction=next(iter(dirs)) if dirs else gs[0].get("direction", "")))
+        merged[side] = out
+    send = {g["gene"] for g in merged["sender_genes"]}
+    merged["receiver_genes"] = [g for g in merged["receiver_genes"] if g["gene"] not in send]
+    confidence = config.confidence_for(1, False) if tie else config.confidence_for(len(pmids), db_support)
+    if len(group) > 1:
+        notes.insert(0, f"merged {len(group)} entries")
+    return merged, pmids, db_support, confidence, notes
+
+
 def build_table(accepted, config, existing=None, ontology=None):
     """Merge accepted entries that make the same claim and convert them to PriorTable rows."""
-    merged = OrderedDict()
+    groups = OrderedDict()
     for name, family, e, relation in accepted:
         key = (name, e["sender_celltype"]["id"], e["receiver_celltype"]["id"], e.get("context_uberon", ""))
-        if key not in merged:
-            merged[key] = {"name": name, "family": family, "entry": json.loads(json.dumps(e)),
-                           "pmids": set(e["verified_pmids"]), "db_support": relation == "support"}
-            continue
-        m = merged[key]
-        m["pmids"] |= set(e["verified_pmids"])
-        m["db_support"] |= relation == "support"
-        for side in ("sender_genes", "receiver_genes"):
-            have = {g["gene"] for g in m["entry"][side]}
-            m["entry"][side] += [g for g in e[side] if g["gene"] not in have]
+        groups.setdefault(key, {"family": family, "items": []})["items"].append((name, e, relation))
 
     interactions, signatures = [], []
-    for (name, sender, receiver, context), m in merged.items():
-        e = m["entry"]
-        send_genes = {g["gene"] for g in e["sender_genes"]}
-        e["receiver_genes"] = [g for g in e["receiver_genes"] if g["gene"] not in send_genes]
+    for (name, sender, receiver, context), grp in groups.items():
+        e, pmids, _, confidence, merge_notes = merge_entries(grp["items"], config)
         iid = make_interaction_id(f"lit_{slugify(name)}", sender, receiver, context or None)
         sid, rid = f"{iid}__send", f"{iid}__recv"
+        rationale = " || ".join(x[1].get("rationale", "") for x in grp["items"] if x[1].get("rationale"))
         interactions.append({
-            "interaction_id": iid, "signal_name": name, "signal_family": m["family"],
+            "interaction_id": iid, "signal_name": name, "signal_family": grp["family"],
             "sender_celltype": sender, "receiver_celltype": receiver,
             "sender_signature_id": sid, "receiver_signature_id": rid,
             "mode": e["mode"], "effect_sign": e["effect_sign"], "evidence_type": "literature",
-            "confidence": config.confidence_for(len(m["pmids"]), m["db_support"]),
+            "confidence": confidence,
             "species": "mouse",
-            "sources": ";".join(f"PMID:{p}" for p in sorted(m["pmids"])) + f";agent:{config.model};prompts:{prompt_version()}",
+            "sources": ";".join(f"PMID:{p}" for p in sorted(pmids)) + f";agent:{config.model};prompts:{prompt_version()}",
             "context": context or None,
             "sender_celltype_name": e["sender_celltype"]["name"],
             "receiver_celltype_name": e["receiver_celltype"]["name"],
-            "notes": e.get("rationale", ""),
+            "notes": " | ".join(merge_notes + ([rationale] if rationale else [])),
         })
         signatures += [{"signature_id": sid, "gene": g["gene"], "role": g["role"]} for g in e["sender_genes"]]
         signatures += [{"signature_id": rid, "gene": g["gene"], "role": g["role"],

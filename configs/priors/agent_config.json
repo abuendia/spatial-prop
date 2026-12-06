@@ -7,7 +7,7 @@
   "price_output_per_mtok": 40.0,
   "max_budget_usd": 100.0,
   "reasoning_effort": "high",
-  "max_tool_rounds": 12,
+  "max_tool_rounds": 25,
   "max_completion_tokens": 16000,
   "max_pubmed_results": 20,
   "min_quote_chars": 20,

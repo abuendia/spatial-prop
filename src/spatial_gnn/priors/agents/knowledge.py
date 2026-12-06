@@ -74,6 +74,56 @@ class PubMed:
         return parse_pubmed_xml(text)
 
 
+    def fulltext(self, pmid):
+        """
+        Open-access full text from PMC (BioC API). Returns {"available": bool, "pmcid", "license",
+        "passages": [{"section", "text"}]} with reference/methods/boilerplate sections removed.
+        """
+        pmid = str(pmid).strip()
+        if not pmid.isdigit():
+            return {"available": False}
+
+        def call():
+            wait = self.min_interval - (time.time() - self._last)
+            if wait > 0:
+                time.sleep(wait)
+            r = self.session.get(f"{BIOC}/BioC_json/{pmid}/unicode", params={}, timeout=120)
+            self._last = time.time()
+            if r.status_code == 404:
+                return {"text": ""}
+            r.raise_for_status()
+            return {"text": r.text}
+
+        resp, _ = self.ledger.get_or_call("bioc", {"pmid": pmid}, call)
+        return parse_bioc(resp["text"])
+
+
+BIOC = "https://www.ncbi.nlm.nih.gov/research/bionlp/RESTful/pmcoa.cgi"
+FULLTEXT_SECTIONS = ("TITLE", "ABSTRACT", "INTRO", "RESULTS", "FIG", "TABLE", "DISCUSS", "CONCL")
+
+
+def parse_bioc(text):
+    import json
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, TypeError):
+        return {"available": False}  # BioC answers non-OA articles with an HTML error page
+    data = data[0] if isinstance(data, list) else data
+    docs = data.get("documents") or []
+    if not docs:
+        return {"available": False}
+    passages, license_text = [], ""
+    for p in docs[0].get("passages", []):
+        infons = p.get("infons", {})
+        license_text = license_text or infons.get("license", "")
+        sec = infons.get("section_type", "")
+        body = (p.get("text") or "").strip()
+        if sec in FULLTEXT_SECTIONS and body:
+            passages.append({"section": sec, "text": body})
+    return {"available": bool(passages), "pmcid": f"PMC{docs[0].get('id', '')}",
+            "license": " ".join(license_text.split()), "passages": passages}
+
+
 def parse_pubmed_xml(text):
     out = {}
     root = ET.fromstring(text)
