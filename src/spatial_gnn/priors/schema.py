@@ -33,7 +33,9 @@ SCHEMA_VERSION = "0.1.0"
 
 ANY_CELL = "CL:0000000"  # Cell Ontology root ("cell"), the wildcard
 
-SENDER_ROLES = frozenset({"ligand", "biosynthesis"})
+# "production" is the generic sender role for genes annotated to producing/secreting a signal
+# (e.g. GO "X production" terms), which are mostly regulators rather than ligands or enzymes.
+SENDER_ROLES = frozenset({"ligand", "biosynthesis", "production"})
 RECEIVER_ROLES = frozenset({"receptor", "response"})
 ROLES = SENDER_ROLES | RECEIVER_ROLES
 
@@ -67,6 +69,7 @@ INTERACTION_REQUIRED = [
 ]
 INTERACTION_OPTIONAL = [
     "context",                  # UBERON tissue ID; empty = general
+    "broader_signals",          # ";"-separated signal_names that subsume this one (e.g. IL6 -> cytokine)
     "sender_celltype_name",     # human-readable CL label (informational)
     "receiver_celltype_name",
     "notes",
@@ -366,6 +369,40 @@ class PriorTable:
         used = set(inter["sender_signature_id"]) | set(inter["receiver_signature_id"])
         sig = self.signatures[self.signatures["signature_id"].isin(used)]
         return PriorTable(inter, sig, self.min_signature_size, self.max_signature_size)
+
+    def family_split(self, eval_families):
+        """
+        Leakage-aware train/eval split by signal family.
+
+        eval  = interactions whose signal_family is in ``eval_families``
+        train = all other interactions, minus any signal related to an eval signal through
+                ``broader_signals`` in either direction (a broader umbrella of an eval signal,
+                or a narrower signal of an eval umbrella), since their signatures largely
+                contain the eval signatures.
+
+        Returns:
+            train [PriorTable], eval [PriorTable], excluded [list of signal_names removed from train]
+        """
+        eval_families = set(eval_families)
+        unknown = eval_families - set(self.interactions["signal_family"])
+        if unknown:
+            raise ValueError(f"unknown signal families: {sorted(unknown)}")
+
+        inter = self.interactions
+        is_eval = inter["signal_family"].isin(eval_families)
+        eval_signals = set(inter.loc[is_eval, "signal_name"])
+        broader = inter.set_index("signal_name")["broader_signals"].map(
+            lambda v: set(str(v).split(";")) if _present(v) else set()).to_dict()
+
+        related = set()
+        for sig in eval_signals:
+            related |= broader.get(sig, set())                                  # umbrellas above eval
+        related |= {s for s, parents in broader.items() if parents & eval_signals}  # signals below eval
+        related -= eval_signals
+
+        is_train = ~is_eval & ~inter["signal_name"].isin(related)
+        excluded = sorted(set(inter.loc[~is_eval & ~is_train, "signal_name"]))
+        return self.subset(mask=is_train), self.subset(mask=is_eval), excluded
 
     # ------------------------------------------------------------------
     # Export / IO

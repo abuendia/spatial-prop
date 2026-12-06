@@ -56,7 +56,7 @@ This is exported from the normalized tables below.
 |---|---|
 | `signature_id` | key |
 | `gene` | MGI symbol (mouse) |
-| `role` | sender: `ligand` / `biosynthesis`; receiver: `receptor` / `response` |
+| `role` | sender: `ligand` / `biosynthesis` / `production` (generic, e.g. GO production terms); receiver: `receptor` / `response` |
 | `weight` | optional; empty = unweighted gene-set membership (treated as 1.0) |
 | `direction` | `+` / `-` / empty |
 
@@ -81,7 +81,33 @@ Weights are optional because they cannot be defined for every source. Weighted s
 The licenses of redistributed tables need checking (e.g. CellChatDB is GPL-3). Where needed,
 we ship build scripts instead of the tables themselves.
 
+## GO source (implemented: `priors/sources/go.py`, `scripts/build_go_priors.py`)
+
+- Gene-set rule, reverse-engineered from CausalInteractionBench: non-NOT MGI annotations, any
+  evidence code, propagated to `is_a` descendants of the signal's production (response) GO terms.
+  On the 2025-07-22 GO release this reproduces the published pairs with a mean Jaccard of 0.94
+  (0.88 on the 2026 release, because of annotation drift).
+- Merged GO IDs (`alt_id`) and obsolete IDs with a `replaced_by` are remapped to the current term;
+  the remaining unresolved IDs are listed in `build_report.tsv`.
+- Genes in both the production and the response set are removed from both (`--overlap_policy`).
+- Signals need non-empty production and response sets (CIB's rule): 131/234 are kept.
+- Cell types are `ANY_CELL`, `evidence_type=go_annotation`, the sender role is `production`.
+- Caveat: GO production sets are mostly regulators and often lack the ligand itself (Ifng is not
+  in "type II interferon production"), so ligand–receptor DB sources are needed for sender ligands.
+
 ## Leakage control
+
+- **Umbrella signals.** A signal whose GO terms are `is_a` ancestors of at least 2 other signals'
+  terms ("cytokine", "lipid", "hormone", ...) is an umbrella. It gets its own family
+  `umbrella_<name>` instead of chaining unrelated signals into one family.
+- **`broader_signals`.** Each row lists the signals that subsume it. `PriorTable.family_split()`
+  removes from training both the umbrellas above a held-out signal and the signals below a
+  held-out umbrella.
+- **Families.** Non-umbrella signals are linked when production and response gene sets are both
+  ≥ 0.5 nested (overlap coefficient). Curated overrides
+  (`priors/resources/go_family_overrides.tsv`) cover shared-receptor groups: IFN-α/β and
+  IL-2/4/13/15.
+
 - v0: hold out whole `signal_family` groups for evaluation; train-time priors exclude them.
 - Later: a source-based split (DB/literature for training, GO for evaluation) and negative
   controls (shuffled sender→receiver pairs, reversed direction).

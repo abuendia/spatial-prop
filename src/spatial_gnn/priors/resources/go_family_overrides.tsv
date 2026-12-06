@@ -1,0 +1,9 @@
+# Curated signal-family overrides for GO-derived priors, applied after automatic clustering.
+# Use for signals that share receptors/response programs but are not merged automatically.
+signal_name	signal_family	reason
+interferon-alpha	interferon_alpha_beta	both signal through IFNAR1/2
+interferon-beta	interferon_alpha_beta	both signal through IFNAR1/2
+interleukin-2	il2_il4_il13_il15	shared receptor chains (common gamma chain Il2rg; IL-4Ra for IL-4/IL-13)
+interleukin-4	il2_il4_il13_il15	shared receptor chains (common gamma chain Il2rg; IL-4Ra for IL-4/IL-13)
+interleukin-13	il2_il4_il13_il15	shared receptor chains (common gamma chain Il2rg; IL-4Ra for IL-4/IL-13)
+interleukin-15	il2_il4_il13_il15	shared receptor chains (common gamma chain Il2rg; IL-4Ra for IL-4/IL-13)
