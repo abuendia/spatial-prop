@@ -17,8 +17,6 @@ class AgentConfig:
         max_budget_usd [float] - hard cap on LLM spend for one run (live calls only;
             replayed calls are free)
         reasoning_effort [str or None] - passed through to the API if set
-        seed [int or None] - passed through to the API if set (best-effort determinism;
-            exact reproducibility comes from the call ledger, not the seed)
         max_tool_rounds [int] - max curator turns before it must submit
         max_completion_tokens [int] - per-call output cap (also used for budget pre-checks)
         max_pubmed_results [int] - cap on PMIDs per search
@@ -36,7 +34,6 @@ class AgentConfig:
     price_output_per_mtok: float | None = None
     max_budget_usd: float = 100.0
     reasoning_effort: str | None = None
-    seed: int | None = 0
     max_tool_rounds: int = 12
     max_completion_tokens: int = 16000
     max_pubmed_results: int = 20

@@ -1,7 +1,7 @@
 """
 LLM access through the call ledger and budget.
 
-``LLM.complete`` takes plain-dict messages/tools (OpenAI Chat Completions format) and
+``LLM.complete`` takes plain-dict messages/tools (Chat-Completions-like format; the backend\ntranslates to the Responses API) and
 returns a plain dict ``{"message": {...}, "usage": {...}, "finish_reason": str}`` so
 that every response can be stored in, and replayed from, the ledger.
 """
@@ -13,7 +13,14 @@ from spatial_gnn.priors.agents.ledger import Budget, Ledger
 
 
 class OpenAIBackend:
-    """Calls the OpenAI Chat Completions API. Reads OPENAI_API_KEY from the environment."""
+    """
+    Calls the OpenAI Responses API (Chat Completions does not allow function tools together
+    with reasoning on current reasoning models). Reads OPENAI_API_KEY from the environment.
+
+    The pipeline speaks a Chat-Completions-like dict format; this backend translates it.
+    Assistant messages carry the raw Responses output items in "_items" (including encrypted
+    reasoning), which are sent back verbatim on the next turn, statelessly (store=False).
+    """
 
     def __init__(self, client=None):
         if client is None:
@@ -21,27 +28,60 @@ class OpenAIBackend:
             client = OpenAI()
         self.client = client
 
+    @staticmethod
+    def to_responses_request(request):
+        items = []
+        for m in request["messages"]:
+            if m["role"] == "assistant" and m.get("_items"):
+                items.extend(m["_items"])
+            elif m["role"] == "tool":
+                items.append({"type": "function_call_output", "call_id": m["tool_call_id"], "output": m["content"]})
+            else:
+                items.append({"role": m["role"], "content": m.get("content") or ""})
+        out = {"model": request["model"], "input": items, "store": False,
+               "include": ["reasoning.encrypted_content"],
+               "max_output_tokens": request["max_completion_tokens"]}
+        if request.get("tools"):
+            out["tools"] = [{"type": "function", **t["function"]} for t in request["tools"]]
+        if request.get("response_format"):
+            js = request["response_format"]["json_schema"]
+            out["text"] = {"format": {"type": "json_schema", "name": js["name"], "schema": js["schema"],
+                                      "strict": js.get("strict", True)}}
+        if request.get("reasoning_effort"):
+            out["reasoning"] = {"effort": request["reasoning_effort"]}
+        return out
+
     def __call__(self, request):
-        resp = self.client.chat.completions.create(**request)
-        choice = resp.choices[0]
-        msg = choice.message
-        message = {"role": "assistant", "content": msg.content}
-        if msg.tool_calls:
-            message["tool_calls"] = [
-                {"id": tc.id, "type": "function",
-                 "function": {"name": tc.function.name, "arguments": tc.function.arguments}}
-                for tc in msg.tool_calls
-            ]
-        if getattr(msg, "refusal", None):
-            message["refusal"] = msg.refusal
+        resp = self.client.responses.create(**self.to_responses_request(request))
+        raw_items = [it.model_dump(mode="json", exclude_none=True, by_alias=True) for it in resp.output]
+        message = {"role": "assistant", "content": None, "_items": raw_items}
+        texts, calls, refusal = [], [], None
+        for it in resp.output:
+            if it.type == "function_call":
+                calls.append({"id": it.call_id, "type": "function",
+                              "function": {"name": it.name, "arguments": it.arguments}})
+            elif it.type == "message":
+                for c in it.content:
+                    if c.type == "output_text":
+                        texts.append(c.text)
+                    elif c.type == "refusal":
+                        refusal = c.refusal
+        if texts:
+            message["content"] = "".join(texts)
+        if calls:
+            message["tool_calls"] = calls
+        if refusal:
+            message["refusal"] = refusal
+        if resp.status == "incomplete":
+            reason = getattr(resp.incomplete_details, "reason", None)
+            finish = "length" if reason == "max_output_tokens" else f"incomplete:{reason}"
+        else:
+            finish = "tool_calls" if calls else "stop"
         u = resp.usage
-        details = getattr(u, "prompt_tokens_details", None)
-        usage = {
-            "prompt_tokens": u.prompt_tokens,
-            "completion_tokens": u.completion_tokens,
-            "cached_tokens": (getattr(details, "cached_tokens", 0) or 0) if details else 0,
-        }
-        return {"message": message, "usage": usage, "finish_reason": choice.finish_reason,
+        details = getattr(u, "input_tokens_details", None)
+        usage = {"prompt_tokens": u.input_tokens, "completion_tokens": u.output_tokens,
+                 "cached_tokens": (getattr(details, "cached_tokens", 0) or 0) if details else 0}
+        return {"message": message, "usage": usage, "finish_reason": finish,
                 "model": resp.model, "request_id": getattr(resp, "_request_id", None)}
 
 
@@ -82,8 +122,6 @@ class LLM:
             request["response_format"] = response_format
         if self.config.reasoning_effort:
             request["reasoning_effort"] = self.config.reasoning_effort
-        if self.config.seed is not None:
-            request["seed"] = self.config.seed
 
         def call():
             self.config.check_live_ready()

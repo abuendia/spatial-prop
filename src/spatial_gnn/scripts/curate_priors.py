@@ -29,6 +29,22 @@ from spatial_gnn.priors.agents.pipeline import (curate_signals, evaluate_against
 from spatial_gnn.priors.schema import PriorTable
 
 
+DEFAULT_KEY_FILE = os.path.expanduser("~/.config/spatialprop/openai_key")
+
+
+def load_api_key(key_file):
+    """Use OPENAI_API_KEY if set, else read it from a private key file (outside the repo)."""
+    if os.environ.get("OPENAI_API_KEY"):
+        return
+    if key_file and os.path.exists(key_file):
+        if os.stat(key_file).st_mode & 0o077:
+            sys.exit(f"{key_file} is readable by other users; run: chmod 600 {key_file}")
+        with open(key_file) as f:
+            os.environ["OPENAI_API_KEY"] = f.read().strip()
+        return
+    sys.exit(f"no API key: set OPENAI_API_KEY or create {key_file} (chmod 600)")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--signals", required=True, help="TSV with signal_name [, signal_family, context]")
@@ -40,14 +56,14 @@ def main():
     p.add_argument("--mode", choices=["pilot", "auto"], default="auto")
     p.add_argument("--gold", default=None, help="labeled review sheet to evaluate against")
     p.add_argument("--replay", action="store_true", help="use only the ledger; no API or network calls")
+    p.add_argument("--key_file", default=DEFAULT_KEY_FILE, help="private file with the OpenAI API key")
     p.add_argument("--limit", type=int, default=None, help="only the first N signals")
     args = p.parse_args()
 
     config = AgentConfig.load(args.config)
     if not args.replay:
         config.check_live_ready()
-        if not os.environ.get("OPENAI_API_KEY"):
-            sys.exit("OPENAI_API_KEY is not set (export it in your shell; never put it in a file in the repo)")
+        load_api_key(args.key_file)
 
     os.makedirs(args.out_dir, exist_ok=True)
     ledger = Ledger(args.ledger or os.path.join(args.out_dir, "ledger.jsonl"), mode="replay" if args.replay else "live")

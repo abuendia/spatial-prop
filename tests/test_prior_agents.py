@@ -247,6 +247,27 @@ def test_gold_evaluation():
     assert ev["precision"] == 0.5 and ev["recall"] == 0.5
 
 
+def test_responses_request_translation():
+    from spatial_gnn.priors.agents.curator import CURATOR_TOOLS
+    from spatial_gnn.priors.agents.llm import OpenAIBackend
+    from spatial_gnn.priors.agents.review import VERDICT_FORMAT
+    prior_items = [{"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "abc"},
+                   {"type": "function_call", "call_id": "c1", "name": "check_genes", "arguments": "{}"}]
+    req = {"model": "m", "max_completion_tokens": 100, "reasoning_effort": "high", "tools": CURATOR_TOOLS,
+           "messages": [{"role": "system", "content": "s"}, {"role": "user", "content": "u"},
+                        {"role": "assistant", "content": None, "_items": prior_items},
+                        {"role": "tool", "tool_call_id": "c1", "content": "{}"}]}
+    out = OpenAIBackend.to_responses_request(req)
+    assert out["input"][:2] == [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
+    assert out["input"][2:4] == prior_items                                  # reasoning passed back verbatim
+    assert out["input"][4] == {"type": "function_call_output", "call_id": "c1", "output": "{}"}
+    assert out["tools"][0]["type"] == "function" and out["tools"][0]["name"] == "search_pubmed"
+    assert out["reasoning"] == {"effort": "high"} and out["store"] is False
+    assert out["max_output_tokens"] == 100 and "seed" not in out
+    fmt = OpenAIBackend.to_responses_request(dict(req, tools=None, response_format=VERDICT_FORMAT))["text"]["format"]
+    assert fmt["type"] == "json_schema" and fmt["name"] == "verdict" and fmt["strict"] is True
+
+
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     failed = 0
