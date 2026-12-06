@@ -1,0 +1,103 @@
+# Causal prior table & prior fitting — design (v0 draft)
+
+Goal: move cell–cell causal priors upstream from evaluation (CausalInteractionBench)
+into SpatialProp training and prediction.
+
+## Principles
+
+1. **The prior table is dataset-independent.** It is a standalone knowledge base built
+   only from ontologies, databases and literature. It never reads a training dataset.
+   Mapping onto a dataset (gene panel, cell-type labels) happens in a separate adapter layer.
+2. **General first, context-adaptive second.** Rows are tissue-agnostic by default. An
+   optional context qualifier and a learned, context-adaptive layer adjust how much each
+   prior matters in a given tissue. Mouse brain is the first focus; the perturbational
+   datasets are adenocarcinoma (STARseq), liver, etc.
+3. **No leakage into the causal benchmark.** Train/eval priors are split by `signal_family`.
+
+## Architecture
+
+```
+Layer A  Prior knowledge base   (dataset-agnostic, versioned)
+           sources → harmonize (MGI genes, Cell Ontology) → QC → release
+Layer B  Dataset adapter        (per dataset)
+           dataset labels → CL IDs; signatures ∩ gene panel; coverage report
+Layer C  Prior fitting          (training / prediction)
+           prior-consistency loss and/or prior-informed message passing,
+           with a context-adaptive per-prior weight
+```
+
+## Layer A schema
+
+Readable view (Eric's 5 columns):
+`signal_name | sender_celltype | sender_signal | receiver_celltype | receiver_signal`.
+This is exported from the normalized tables below.
+
+### `interactions`
+
+| column | description |
+|---|---|
+| `interaction_id` | stable key, e.g. `IFNG__CL:0000084__CL:0000129` |
+| `signal_name` | e.g. `IFNG`, `interferon-gamma` |
+| `signal_family` | grouping used for train/eval splits, e.g. `interferon` |
+| `sender_celltype` | Cell Ontology ID; `CL:0000000` = any cell |
+| `receiver_celltype` | Cell Ontology ID; `CL:0000000` = any cell |
+| `sender_signature_id` / `receiver_signature_id` | keys into `signatures` |
+| `mode` | `secreted` / `contact` / `ecm` / `unknown` |
+| `effect_sign` | `+` / `-` / `unknown` |
+| `context` | optional UBERON tissue ID; empty = general |
+| `evidence_type` | `perturbation` / `curated_db` / `go_annotation` / `literature` / `inferred` |
+| `confidence` | 0–1 |
+| `species` | `mouse` (human rows allowed, mapped via orthologs) |
+| `sources` | `;`-separated provenance (PMIDs, DB name+version, GO IDs) |
+
+### `signatures`
+
+| column | description |
+|---|---|
+| `signature_id` | key |
+| `gene` | MGI symbol (mouse) |
+| `role` | sender: `ligand` / `biosynthesis`; receiver: `receptor` / `response` |
+| `weight` | optional; empty = unweighted gene-set membership (treated as 1.0) |
+| `direction` | `+` / `-` / empty |
+
+Weights are optional because they cannot be defined for every source. Weighted sources
+(e.g. NicheNet, Immune Dictionary) fill them in; set-only sources (GO, CellChat) leave them empty.
+
+### QC rules
+- Sender and receiver signatures of one interaction must not share genes.
+- Gene symbols are harmonized to current MGI symbols, and unknown symbols are reported.
+- Signatures must have a minimum size, and very large, nonspecific signatures are flagged.
+- Duplicate rows (same signal, sender, receiver, context) are merged, unioning their provenance.
+
+## Sources (priority order for v0)
+
+1. GO BP production/response terms (port the CausalInteractionBench pipeline); cell types = wildcard.
+2. Ligand–receptor DBs (CellChatDB mouse, OmniPath): ligand/receptor genes, mode.
+3. Immune Dictionary (Cui et al., Nature 2024): cell-type-specific in vivo cytokine responses.
+4. NicheNet ligand–target prior, PROGENy / MSigDB Hallmarks: weighted response genes.
+5. Literature curation (`data/priors/curated/*.tsv`): sender cell types, brain-specific and
+   tumor-microenvironment interactions; every row has a PMID.
+
+The licenses of redistributed tables need checking (e.g. CellChatDB is GPL-3). Where needed,
+we ship build scripts instead of the tables themselves.
+
+## Leakage control
+- v0: hold out whole `signal_family` groups for evaluation; train-time priors exclude them.
+- Later: a source-based split (DB/literature for training, GO for evaluation) and negative
+  controls (shuffled sender→receiver pairs, reversed direction).
+
+## Code layout (planned)
+
+```
+src/spatial_gnn/priors/
+  schema.py      ontology.py    genes.py    build.py    adapter.py
+  sources/{go,cellchat,omnipath,immune_dictionary,nichenet,curated}.py
+data/priors/curated/      # hand-curated rows (tracked)
+data/priors/releases/vX/  # built tables + manifest
+```
+
+## Open items
+- Prior-fitting mechanism (Layer C): intervention-consistency loss vs gradient-sign
+  regularizer vs architectural gating. To be decided after the v0 table exists.
+- Context-adaptive layer: learned per-(interaction, context) weight, initialized from
+  `confidence` and shrunk toward the global value.
